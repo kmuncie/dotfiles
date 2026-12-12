@@ -27,16 +27,14 @@ LLAMA_PORT="8080"
 # profiles were 15-17GB models fighting for space: macOS's default heuristic
 # (~75% of RAM, so ~18.4GB here) was too low for them and the load hard-failed.
 #
-# The current profile peaks around 11.6GB of system-wide wired memory, which sits
-# comfortably under that default. Measured August 2026 with the limit untouched: a
-# 21k-token prompt completed in the same 63s, and swap did not move at all.
+# The current profile runs under that default: llama.cpp estimates 15674MiB of GPU
+# memory for it, against a default limit of 18186MiB (December 2026).
 #
-# So the raise now buys nothing, and it is not free. It is an undocumented Apple
+# So the raise buys nothing, and it is not free. It is an undocumented Apple
 # sysctl, it needs a sudoers drop-in, and — the part that matters — it lets Metal
 # claim more *non-pageable* memory, which pushes every other process on the
 # machine closer to swap. It converts an OOM crash into swap-thrash; it does not
-# reduce swap. Leaving it alone is the lower-risk default now that nothing needs
-# it.
+# reduce swap. Leaving it alone is the lower-risk default.
 #
 # Set LLAMACTL_WIRED_LIMIT_MB=21000 to opt in for a session — worth doing when
 # evaluating a model large enough to hit the default ceiling. `stop` resets the
@@ -50,19 +48,14 @@ WIRED_LIMIT_MB="${LLAMACTL_WIRED_LIMIT_MB:-}"
 SYSCTL_BIN="/usr/sbin/sysctl"
 WIRED_LIMIT_KEY="iogpu.wired_limit_mb"
 
-# Vision is off by default. Two reasons, and the second is the bigger one:
+# Vision is off by default. The projector is dead weight for text work (about 0.9GB
+# for Qwen4), and on a 24GB machine that is a real fraction of the headroom.
 #
-#   1. Memory. The projector is dead weight for text work — ~930MB on this model.
-#      On a 24GB machine that is a real fraction of the headroom.
+# The --cache-reuse 256 flag below has no effect on Qwen4. llama-server logs
+# "cache_reuse is not supported by this context" and disables it.
 #
-#   2. --cache-reuse. llama-server logs "cache_reuse is not supported by
-#      multimodal, it will be disabled" and then ignores the --cache-reuse 256
-#      below. Qwen3.8 is multimodal, so prompt-prefix reuse would silently never
-#      run. Dropping the projector turns it back on, which matters most for `code`,
-#      where each turn re-sends a long and largely unchanged prefix.
-#
-# Set LLAMACTL_VISION=1 to load the projector for a session that genuinely needs
-# to send images. Expect the memory back and --cache-reuse off again.
+# Set LLAMACTL_VISION=1 to load the projector for a session that needs to send
+# images. llama-server downloads the projector then. Not tested with Qwen4.
 VISION="${LLAMACTL_VISION:-0}"
 
 PIDFILE="$HOME/.cache/llama-server/llama-server.pid"
@@ -72,35 +65,28 @@ mkdir -p "$(dirname "$PIDFILE")"
 
 # profile name -> "<hf-repo>:<quant> <context-size>"
 #
-# Keep the everyday profiles at or below the ~12-14B dense class (~7-9GB of
-# Q4_K_M weights). Dense 27-30B models are marketed as fitting a 24GB machine
-# and do not; they OOM or swap-thrash here regardless of the wired limit.
+# In August 2026, DENSE 27B models ran here but swapped heavily. Read "The 27B
+# re-test" in docs/local-llm.md before you try another large dense model.
 #
-# That ceiling was re-tested in August 2026 against Qwen3.8-27B at both
-# UD-IQ4_XS and UD-Q4_K_M, and it held. Do not re-litigate it without reading
-# the "The 27B re-test" section of docs/local-llm.md first — the measurements
-# are recorded there, along with the three separate ways the first attempts
-# measured the wrong thing.
+# One model serves both `chat` and `code`. They are client-side modes (the only
+# difference is whether Pi gets tools), so they share a server and switching
+# between them reloads nothing.
 #
-# One model serves everything as of August 2026. `chat` and `code` are client-side
-# modes — the only difference is whether Pi gets tools — so they share a server
-# rather than each owning one. Switching between them no longer reloads anything,
-# which is the practical reason to consolidate rather than merely a tidiness one.
+# The model is Qwen4-35B-A3B, a mixture-of-experts model that uses 3B of its 35B
+# parameters for each token. The first file (16.2GB) is held in memory, and the
+# second (11.5GB Engram table) stays on the SSD. It replaced
+# Qwen3.8-27B-Unleashed in December 2026. In scripts/llm-eval it ran at 63 tok/s
+# against 22.5, and both passed 6/6 tool calls. It is not an abliterated build.
 #
-# The model is Qwen3.8-27B-Unleashed (an abliterated Qwen3.8-27B) at UD-Q3_K_XL,
-# 13.2GB, with its built-in MTP head. It replaced Gemma-4-12B QAT by choice, NOT on
-# llamactl-measured numbers. The 27B re-test in docs/local-llm.md found 27B quants
-# at IQ4_XS (14.3GB) slow and tight on this machine; Q3_K_XL is about 1GB smaller
-# than that, so expect the same ballpark until scripts/llm-eval says otherwise.
+# Unsloth suggests UD-IQ4_XS (20.5GB first file) for 24GB. It froze this machine,
+# even with iogpu.wired_limit_mb=21000. Do not use it here.
 #
-# Context is 32768, doubled from the 16384 both old profiles used. The measured
-# peak was 10714MB against a 21000MB ceiling, so there was roughly 10GB spare and
-# no reason to keep paying for a small window. Re-verify with scripts/llm-eval
-# after changing it: KV cache scales with context, and the headroom is what makes
-# this model comfortable.
+# This model is close to the memory ceiling. KV cache scales with context, so
+# re-run scripts/llm-eval before you raise the context size.
 typeset -A PROFILES
 PROFILES=(
-    default "outsourc-e/Qwen3.8-27B-Unleashed-GGUF:UD-Q3_K_XL 32768"
+    # https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF
+    default "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL 32768"
 
     # Paperless document labeling only, started by paperless-triage. NuExtract3 is
     # NuMind's 4B fine-tune of Qwen3.5-4B for template-driven JSON extraction,
@@ -128,7 +114,17 @@ PROFILES=(
 # an MTP profile identical to its baseline while looking like it ran.
 typeset -A DRAFTS
 DRAFTS=(
-    default "--spec-type draft-mtp"
+    default "--spec-type draft-mtp --spec-draft-n-max 2"
+)
+
+# Other llama-server flags, per profile. Empty for everything else.
+#
+# Qwen4 can read its Engram table (per_layer_token_embd) from the SSD on demand.
+# Without these flags the 11.5GB table would have to stay in memory.
+# https://unsloth.ai/docs/models/qwen4
+typeset -A EXTRA_ARGS
+EXTRA_ARGS=(
+    default "--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU"
 )
 
 # Sampler defaults, per profile, as published by each model's authors.
@@ -139,15 +135,12 @@ DRAFTS=(
 # Pi sessions included, not just evaluation runs. Setting them at the server
 # means one place to be correct.
 #
-# Qwen3.8-27B. The Unleashed model card passes on Qwen's published general-task
-# values: temperature 1.0, top_p 0.95, top_k 20, min_p 0.0. Qwen publishes
-# different values for precise coding (temp 0.6), so a Qwen-based coding profile
-# should not inherit these.
+# Qwen4, thinking mode: temperature 1.0, top_p 0.95, top_k 20, min_p 0.0.
 #
 # min_p is set to 0.0 (disabled) rather than left at llama-server's 0.05, because
 # the authors specify it and a fourth sampler they did not ask for is a silent
 # deviation.
-# https://huggingface.co/outsourc-e/Qwen3.8-27B-Unleashed-GGUF
+# https://unsloth.ai/docs/models/qwen4
 #
 # A profile with no entry here simply inherits llama-server's defaults.
 typeset -A SAMPLERS
@@ -162,10 +155,8 @@ SAMPLERS=(
 
 # Reasoning effort, passed to the chat template. Empty means the template default.
 #
-# Qwen3.8 thinks at length, and the Unleashed model card warns that reasoning eats
-# the output-token budget; it suggests `low` as the starting point and raising it
-# per task. Our August eval also saw reasoning traces exhaust a 2048-token budget.
-# Start at `low` and change it here if answers get shallow.
+# Qwen4 accepts off, low, high (its default) and xhigh. The December 2026
+# measurements used `low`. Raise it here if answers get shallow.
 typeset -A REASONING_EFFORT
 REASONING_EFFORT=(
     default "low"
@@ -340,16 +331,16 @@ start() {
     local -a vision_args
     if [[ "$VISION" == "1" ]]; then
         vision_args=()
-        echo "LLAMACTL_VISION=1 — loading the vision projector. --cache-reuse will be" \
-             "disabled by llama-server as a result."
+        echo "LLAMACTL_VISION=1 — loading the vision projector."
     else
         vision_args=(--no-mmproj)
     fi
 
     # Word-split deliberately: these entries are flag strings.
-    local -a sampler_args draft_args reasoning_args
+    local -a sampler_args draft_args reasoning_args extra_args
     sampler_args=(${=SAMPLERS[$profile]:-})
     draft_args=(${=DRAFTS[$profile]:-})
+    extra_args=(${=EXTRA_ARGS[$profile]:-})
     reasoning_args=()
     if [[ -n "${REASONING_EFFORT[$profile]:-}" ]]; then
         reasoning_args=(--reasoning-effort "${REASONING_EFFORT[$profile]}")
@@ -378,6 +369,7 @@ start() {
         --jinja -fa on --cache-reuse 256 \
         --cache-type-k q8_0 --cache-type-v q8_0 \
         "${vision_args[@]}" "${sampler_args[@]}" "${draft_args[@]}" "${reasoning_args[@]}" \
+        "${extra_args[@]}" \
         > "$LOGFILE" 2>&1 &
 
     echo $! > "$PIDFILE"
@@ -559,7 +551,7 @@ everyday use. See scripts/llm-eval in the dotfiles repo.
 
 Environment:
   LLAMACTL_VISION=1            Load the multimodal projector (off by default;
-                               costs ~0.2-0.9GB and disables --cache-reuse)
+                               costs ~0.9GB)
   LLAMACTL_WIRED_LIMIT_MB=N    Raise the Metal wired ceiling to N MB for this
                                session (needs the sudoers drop-in). Off by
                                default; the current model does not need it.

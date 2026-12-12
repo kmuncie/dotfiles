@@ -55,7 +55,7 @@ llamactl code . -p "summarize this repo" --no-session
 
 |  | `llamactl chat` | `llamactl code [dir]` |
 |---|---|---|
-| Model | Qwen3.8-27B-Unleashed UD-Q3_K_XL + MTP | the same one |
+| Model | Qwen4-35B-A3B UD-Q2_K_XL + MTP | the same one |
 | Tools | Off (`--no-tools`) — cannot touch files | Full read/write/edit/bash |
 | For | Questions, drafting, thinking out loud | Actual work on a codebase |
 
@@ -76,7 +76,7 @@ OpenAI-compatible API:
 ```bash
 curl -s http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"outsourc-e/Qwen3.8-27B-Unleashed-GGUF:UD-Q3_K_XL",
+  -d '{"model":"unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL",
        "messages":[{"role":"user","content":"hello"}],
        "max_tokens":512}' | jq -r '.choices[0].message.content'
 ```
@@ -239,6 +239,42 @@ Quality was therefore never validly compared between these models. That does not
 change the conclusion, because the throughput and memory costs are disqualifying
 on their own, but it is the honest limit of what this exercise established.
 
+### The Qwen4 trial (December 2026)
+
+[Qwen4-35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) is a
+mixture-of-experts model. It uses only 3B of its 35B parameters for each token. It also
+has an 11.5GB Engram table that `llama-server` can read from the SSD. It is the `default`
+profile in `llamactl`, and it needs llama.cpp 1.1.1 or later. `llama-server` disables
+`--cache-reuse` for this model.
+
+The previous default, Qwen3.8-27B-Unleashed, is no longer on disk. To go back, restore
+the previous `llamactl` and `models.json` from git history. `llama-server` downloads the
+model again at the next start.
+
+Unsloth suggests `UD-IQ4_XS` for a 24GB machine. It does not work here. llama.cpp
+estimated 19664MiB of GPU memory before the MTP draft. With
+`iogpu.wired_limit_mb=21000`, the model loaded and read a 500-token prompt, but it did not
+finish a reply in about 100 seconds. The Mac froze.
+
+`UD-Q2_K_XL` runs under the macOS default limit. One run of `scripts/llm-eval` for each
+model gave these results:
+
+| | Qwen3.8-27B-Unleashed `UD-Q3_K_XL` | Qwen4-35B-A3B `UD-Q2_K_XL` |
+|---|---|---|
+| Median tok/s | 22.5 | 63.3 |
+| 7k-token prompt | 36.6s | 11.5s |
+| Peak wired | 19405MB | 19936MB |
+| Swap rise | 1729MB | 54MB |
+| Tool-calling | 6/6 | 6/6 |
+| Auto-scored quality | 2/2 | 2/2 |
+
+The current model ran first, which can make its swap rise larger than that of the second
+model.
+
+A manual read of the other six answers found a mixed result. Qwen4 gave better answers on
+the wired-limit question and on the unknown llama.cpp build. On the zsh `port` function,
+Qwen4 wrote code that fails with `bad pattern`. The other three answers were about equal.
+
 ### Readiness: `/health`, not `/v1/models`
 
 `llama-server` binds its port and starts answering `/v1/models` as soon as the
@@ -291,7 +327,7 @@ machine. That default was contributing to at least one OOM failure back when the
 profiles were 15-17GB models, and raising it to 21000 turned a hard crash into a
 working load. It was the right fix for that problem.
 
-**That problem is gone.** The current profile peaks around 11.6GB of system-wide
+**That problem is gone.** The August 2026 profile peaked around 11.6GB of system-wide
 wired memory, comfortably under the default heuristic. Measured August 2026 with
 the sysctl untouched at `0`:
 
@@ -439,7 +475,7 @@ inherits those numbers — Pi sessions included, not just evaluation runs.
 | Profile | Model | Settings | Source |
 |---|---|---|---|
 | `chat` | Qwen3.5-9B | `temp 1.0, top_p 0.95, top_k 20, min_p 0.0, presence_penalty 1.5` | Unsloth, "thinking mode, general tasks" |
-| `default` | Qwen3.8-27B-Unleashed | `temp 1.0, top_p 0.95, top_k 20, min_p 0.0` | Qwen, general-task values |
+| `default` | Qwen4-35B-A3B | `temp 1.0, top_p 0.95, top_k 20, min_p 0.0` | Unsloth, thinking mode |
 
 Note the `top_k` gap: Gemma's authors specify **64**, more than triple Qwen's 20. Until
 August 2026 this repo ran a single shared setting of 20 across both, which truncated

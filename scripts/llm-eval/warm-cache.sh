@@ -23,10 +23,8 @@ set -uo pipefail
 # in full, so a stale entry costs real disk and bandwidth — the Qwen3.8-27B candidates
 # lived here briefly and were 28GB between them.
 MODELS=(
-    "unsloth/Qwen3.5-9B-GGUF:Q4_K_M"
-    "bartowski/gemma-4-12B-it-GGUF:Q4_K_M"
-    "unsloth/gemma-4-12B-it-qat-GGUF:UD-Q4_K_XL"
-    "unsloth/Qwen3.5-9B-MTP-GGUF:Q4_K_M"
+    "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL"
+    "numind/NuExtract3-GGUF:Q4_K_M"
 )
 
 PORT=18080
